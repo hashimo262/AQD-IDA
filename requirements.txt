@@ -1,0 +1,13 @@
+# AQD-IDA experiment dependencies and packages required by the DAJax
+# Lorenz--96/SHQG code paths. DAJax itself is cloned separately.
+jax
+numpy
+scipy
+pandas
+matplotlib
+xarray
+zarr<3
+dask
+pyshtools
+netCDF4
+tabulate

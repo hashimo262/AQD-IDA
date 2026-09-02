@@ -1,0 +1,19 @@
+# Local environments and external dependency checkout
+.venv/
+.venv-*/
+external/
+
+# Experiment outputs
+results/
+
+# Python cache/build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Editor/OS files
+.DS_Store
+.vscode/
+.idea/
