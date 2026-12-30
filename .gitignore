@@ -1,19 +1,27 @@
-# Local environments and external dependency checkout
-.venv/
-.venv-*/
-external/
-
-# Experiment outputs
-results/
-
-# Python cache/build artifacts
+# Python / local environments
 __pycache__/
 *.py[cod]
+.venv*/
+venv/
+.pytest_cache/
+.ipynb_checkpoints/
 *.egg-info/
-build/
-dist/
-
-# Editor/OS files
-.DS_Store
+# Generated experiment output and temporary checkpoints
+/experiments/lorenz96/results*/
+/experiments/shqg/results*/
+**/RUNNING.lock
+**/*.incomplete.*
+**/*.importing
+**/worker.log
+**/run.log
+**/trace_*.csv
+# IDE / OS
 .vscode/
 .idea/
+.DS_Store
+Thumbs.db
+
+/figures_generated/
+/tables_generated/
+
+/external/

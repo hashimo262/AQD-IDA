@@ -1,27 +1,27 @@
 #!/usr/bin/env python3
-"""AQD-IDA experiments on the spherical quasi-geostrophic (SHQG) model.
+"""Active Query Design for Interval Data Assimilation on the DAJax SHQG model.
 
-This script evaluates active binary-threshold query design for physical
-wind observations using the SHQG model. Query selection, the ensemble-space
-logistic IDA update, and diagnostics are implemented explicitly, while
-forecast propagation uses the accompanying DAJax model utilities.
+The experiment applies binary-threshold query selection to physical SHQG wind
+fields (u, v). Query selection, the ensemble-subspace logistic IDA update, and
+diagnostics are implemented in this file, while SHQG time integration and
+model-to-physical transformations are handled by the repository model code.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
+import os
 import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Tuple
+from typing import Dict, List, Tuple
 
-# Repository root and optional local DAJax checkout.
+# Make source tree importable as `dajax` when not installed.
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXTERNAL_ROOT = REPO_ROOT / "external"
-if (EXTERNAL_ROOT / "dajax").is_dir() and str(EXTERNAL_ROOT) not in sys.path:
-    sys.path.insert(0, str(EXTERNAL_ROOT))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import jax
 import jax.numpy as jnp
@@ -31,14 +31,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-try:
-    from dajax.models.shqg import SHQG, Config, State
-    from dajax.utils.ensemble import Ensemble
-except ModuleNotFoundError as exc:
-    raise ModuleNotFoundError(
-        "DAJax is required. Clone https://github.com/leducvn/dajax.git "
-        "into external/dajax or make the dajax package importable."
-    ) from exc
+from dajax.models.shqg import SHQG, Config, State, Param
+from dajax.utils.ensemble import Ensemble
 
 
 @dataclass
@@ -64,6 +58,10 @@ def sigmoid(z):
 def logistic_noise(rng, shape, scale):
     u = rng.uniform(1e-12, 1.0 - 1e-12, size=shape)
     return scale * np.log(u / (1.0 - u))
+
+
+def tree_flatten_q(state: State) -> np.ndarray:
+    return np.asarray(state.q).reshape(state.q.shape[0], -1)
 
 
 def tree_from_flat_q(q_flat: np.ndarray, shape) -> State:
@@ -295,7 +293,7 @@ def run_one(method, seed, args, nature, model, ensemble, law, outdir=None):
     key = jax.random.PRNGKey(seed)
     key, key0, key1, key2 = jax.random.split(key, 4)
 
-    # Perfect-model configuration: no parameter perturbations are applied.
+    # Parameter ensemble with no additional model-error perturbation.
     param = ensemble.random_param(key0, law, noise_scale=0.0)
 
     truth = nature.default_state(law)
@@ -542,9 +540,9 @@ def main():
         "elapsed_seconds": time.time() - start,
         "args": vars(args),
         "notes": [
-            "Forecast propagation uses the DAJax SHQG model.",
-        "Binary threshold queries are selected from forecast-ensemble statistics.",
-        "The resulting responses are assimilated using the logistic IDA update in the forecast-ensemble subspace.",
+            "Uses the DAJax SHQG model and Ensemble utility for SHQG time integration.",
+            "Binary-threshold queries are selected in physical SHQG wind space (u/v).",
+            "The IDA update is implemented in ensemble model-space.",
         ],
     }
     with open(outdir / "run_info.json", "w") as f:
@@ -552,12 +550,12 @@ def main():
 
     report = f"""# SHQG AQD-IDA experiment
 
-This experiment evaluates active binary-threshold query design using the
-spherical quasi-geostrophic (SHQG) model. Forecast propagation uses the DAJax
-SHQG model, while query selection and the logistic IDA update are implemented
-in `examples/shqg/shqg_aqd_ida.py`.
+This report summarizes an AQD-IDA experiment using the DAJax SHQG model.
+The forecast model and physical wind transformations are provided by the SHQG
+model implementation, while binary-threshold query selection and the IDA update
+are implemented in `examples/shqg/shqg_aqd_ida.py`.
 
-## Settings
+## Configuration
 
 - SHQG resolution: `T={args.T}`, `Tgrid={args.Tgrid}`, `nlev={args.nlev}`
 - Ensemble size: `{args.nmember}`
@@ -565,11 +563,17 @@ in `examples/shqg/shqg_aqd_ida.py`.
 - Seeds: `{seed_list}`
 - Query budget: `{args.obs_count}`
 - Logistic scale: `{args.obs_sigma}`
-- Candidate grid strides: lat `{args.lat_stride}`, lon `{args.lon_stride}`
+- Inflation: `{args.inflation}`
+- Candidate grid strides: latitude `{args.lat_stride}`, longitude `{args.lon_stride}`
+- Maximum candidate queries: `{args.max_candidates}`
 
 ## Results
 
 {summary.to_markdown(index=False) if _HAS_TABULATE else summary.to_csv(index=False)}
+
+The reported summary statistics are computed from the experiment output produced
+for the configuration above. Per-seed values are available in
+`per_seed_summary.csv`.
 """
     (outdir / "report.md").write_text(report)
 

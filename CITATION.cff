@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite the accompanying manuscript."
+title: "Forecast-Ensemble-Based Active Binary-Threshold Query Design for Interval Data Assimilation"
+authors:
+  - given-names: Wataru
+    family-names: Hashimoto
+  - given-names: Kazumune
+    family-names: Hashimoto
+  - given-names: Haru
+    family-names: Kuroki
+repository-code: "https://github.com/hashimo262/AQD-IDA"
+type: software

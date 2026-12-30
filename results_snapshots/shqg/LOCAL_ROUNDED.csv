@@ -1,0 +1,21 @@
+mode,coverage,nmember,inflation,method,analysis_rmse_mean,source
+local,1,20,1.02,point_only,,Published precision
+local,4,20,1.02,point_only,0.4459,Published precision
+local,16,20,1.02,point_only,0.2028,Published precision
+local,32,20,1.02,point_only,0.1409,Published precision
+local,1,20,1.02,fixed_threshold,1.0752,Published precision
+local,4,20,1.02,fixed_threshold,0.4687,Published precision
+local,16,20,1.02,fixed_threshold,0.2069,Published precision
+local,32,20,1.02,fixed_threshold,0.1419,Published precision
+local,1,20,1.02,fixedsite_d,0.7066,Published precision
+local,4,20,1.02,fixedsite_d,0.3915,Published precision
+local,16,20,1.02,fixedsite_d,0.1988,Published precision
+local,32,20,1.02,fixedsite_d,0.1399,Published precision
+local,1,20,1.02,catalog_a_ind,0.4937,Published precision
+local,4,20,1.02,catalog_a_ind,0.3342,Published precision
+local,16,20,1.02,catalog_a_ind,0.1886,Published precision
+local,32,20,1.02,catalog_a_ind,0.1358,Published precision
+local,1,20,1.02,catalog_d,0.4848,Published precision
+local,4,20,1.02,catalog_d,0.3326,Published precision
+local,16,20,1.02,catalog_d,0.1890,Published precision
+local,32,20,1.02,catalog_d,0.1361,Published precision

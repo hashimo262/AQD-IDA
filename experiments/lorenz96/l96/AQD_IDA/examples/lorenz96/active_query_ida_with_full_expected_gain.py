@@ -1,30 +1,30 @@
 #!/usr/bin/env python3
-"""Active Query Design for Interval Data Assimilation on Lorenz--96.
+"""Active Query Design for Interval Data Assimilation on Lorenz-96.
 
-This script implements the Lorenz--96 experiments for AQD-IDA. It includes
-fixed-threshold and fixed-location adaptive-threshold baselines, together with
-joint observation-target--threshold query-selection methods based on
-curvature--variance, expected uncertainty reduction, and log-det information
-criteria.
+This script is a self-contained Lorenz-96 experiment built inside the DAJax
+repository.  It implements and compares:
 
-The implemented query-selection methods include:
-
+  * ETKF with sparse equality observations;
   * fixed-threshold IDA;
   * random-threshold IDA;
-  * fixed-location median-threshold IDA;
-  * fixed-location curvature-threshold IDA;
-  * AQD-curvature;
-  * AQD-EG proxy;
-  * AQD-EG full;
-  * AQD-log-det and its no-duplicate-target variant.
+  * median-threshold Active Interval DA;
+  * curvature-threshold Active Interval DA;
+  * active-query curvature AQD-IDA, selecting locations and thresholds;
+  * active-query expected-gain proxy AQD-IDA, selecting locations and thresholds
+    using a local rank-one Laplace trace-reduction proxy;
+  * active-query full expected-gain AQD-IDA, selecting locations and thresholds
+    by solving hypothetical yes/no IDA updates for each candidate query;
+  * active-query log-det greedy AQD-IDA, selecting a non-redundant query set
+    using a submodular Fisher-information surrogate.
 
-The script also records query-selection diagnostics, including local log-det
-and trace-reduction surrogates, binary-response entropy, target redundancy,
-ensemble-space direction diversity, effective information rank, and
-query-selection runtime.
+The implementation additionally logs query-selection diagnostics: the
+log-det Fisher surrogate gain, trace/A-optimal surrogate gain, selected-query
+entropy, duplicate-location rate, direction diversity, effective information
+rank, and query-selection runtime.
 
-Forecast propagation uses the DAJax Lorenz--96 model. Binary-query selection
-and the logistic IDA update are implemented explicitly in this script.
+The dynamical forecast uses the repository's Lorenz96 model.  The active-query
+and IDA updates are implemented explicitly here to keep the proposed method
+transparent and easy to modify.
 """
 from __future__ import annotations
 
@@ -42,19 +42,12 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-# Repository root and optional local DAJax checkout.
+# Make the source tree importable when running the script directly.
 REPO_ROOT = Path(__file__).resolve().parents[2]
-EXTERNAL_ROOT = REPO_ROOT / "external"
-if (EXTERNAL_ROOT / "dajax").is_dir() and str(EXTERNAL_ROOT) not in sys.path:
-    sys.path.insert(0, str(EXTERNAL_ROOT))
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-try:
-    from dajax.models.lorenz96 import Config, Lorenz96, Param, State
-except ModuleNotFoundError as exc:
-    raise ModuleNotFoundError(
-        "DAJax is required. Clone https://github.com/leducvn/dajax.git "
-        "into external/dajax or make the dajax package importable."
-    ) from exc
+from dajax.models.lorenz96 import Config, Lorenz96, Param, State
 
 
 @dataclass
@@ -167,10 +160,12 @@ def ensemble_mean_and_sqrt(ens: np.ndarray) -> Tuple[np.ndarray, np.ndarray]:
 
 
 def symmetric_inv_sqrt(A: np.ndarray, jitter: float = 1e-10) -> np.ndarray:
-    """Compute a numerically robust symmetric inverse square root.
+    """Robust symmetric inverse square root for ensemble-space matrices.
 
-    The input matrix is symmetrized and its eigenvalues are floored by
-    ``jitter`` to improve numerical stability.
+    Long final-length runs can occasionally make an ensemble-space precision
+    matrix nearly singular or slightly non-finite for an unstable baseline.  We
+    symmetrize, sanitize, and floor eigenvalues rather than aborting the whole
+    experiment.
     """
     A = np.asarray(A, dtype=float)
     A = 0.5 * (A + A.T)
@@ -181,7 +176,15 @@ def symmetric_inv_sqrt(A: np.ndarray, jitter: float = 1e-10) -> np.ndarray:
 
 
 def safe_spd_solve(A: np.ndarray, rhs: np.ndarray, jitter: float = 1e-6) -> np.ndarray:
-    """Solve a symmetric positive-definite system with numerical regularization."""
+    """Solve an ensemble-space SPD system with fallback regularization.
+
+    The ETKF equality baseline in very long, sparse-observation Lorenz--96 runs
+    can encounter an ill-conditioned transform matrix.  Mathematically the
+    matrix is I + HPH^T/R and should be positive definite, but finite precision
+    and occasional ensemble blow-up can still trigger a Singular matrix error.
+    This fallback keeps the batch experiment running and records the stabilized
+    baseline rather than stopping all AQD-IDA runs.
+    """
     A = np.asarray(A, dtype=float)
     rhs = np.asarray(rhs, dtype=float)
     A = 0.5 * (A + A.T)
@@ -278,6 +281,35 @@ def ida_binary_update(
         "mean_curvature": float(np.mean(curv)) if len(curv) else 0.0,
     }
     return ens_a, info
+
+
+def etkf_equality_update(
+    ens_f: np.ndarray,
+    indices: np.ndarray,
+    y_obs: np.ndarray,
+    obs_std: float,
+    inflation: float = 1.03,
+) -> np.ndarray:
+    """Deterministic ensemble square-root update for sparse equality observations.
+
+    Observation model: y = Hx + e, e ~ N(0, obs_std^2 I).
+    The update is implemented in the same ensemble-control coordinates as IDA.
+    """
+    K, _n = ens_f.shape
+    mean_f, X = ensemble_mean_and_sqrt(ens_f)
+    HX = X[indices, :]  # m x K
+    innov = y_obs - mean_f[indices]
+    Rinv = 1.0 / (obs_std ** 2)
+
+    A = np.eye(K) + Rinv * (HX.T @ HX)
+    rhs = Rinv * (HX.T @ innov)
+    w = safe_spd_solve(A, rhs, jitter=1e-6)
+    mean_a = mean_f + X @ w
+
+    Wa = symmetric_inv_sqrt(A)
+    anoms_a = (X @ (math.sqrt(K - 1) * Wa)).T
+    anoms_a = inflation * anoms_a
+    return recentered_ensemble(mean_a, anoms_a)
 
 
 # -----------------------------------------------------------------------------
@@ -398,12 +430,19 @@ DEFAULT_QUERY_QUANTILES = np.array([0.10, 0.25, 0.50, 0.75, 0.90])
 
 
 def candidate_thresholds(vals: np.ndarray, absolute_thresholds=None) -> np.ndarray:
-    """Construct candidate thresholds for one scalar forecast component.
+    """Return threshold candidates for one scalar forecast component.
 
-    The candidate set consists of forecast-ensemble quantiles together with
-    optional absolute thresholds. Including a fixed reference threshold allows
-    the active-query methods to consider the same absolute threshold available
-    to the fixed-threshold baseline.
+    Earlier Lorenz--96 experiments compared a fixed baseline using the absolute
+    threshold theta=1.0 against active-query methods that could only choose
+    ensemble quantiles.  This unintentionally gave the fixed baseline access to
+    a candidate that the active methods were not allowed to select.  The helper
+    below makes the candidate set explicit:
+
+        forecast quantiles union user-specified absolute thresholds.
+
+    Passing ``--absolute-thresholds 1.0`` therefore makes the active methods
+    comparable with the fixed-threshold reference while still retaining
+    the adaptive quantile candidates.
     """
     vals = np.asarray(vals, dtype=float)
     cand = list(np.quantile(vals, DEFAULT_QUERY_QUANTILES).astype(float))
@@ -838,11 +877,14 @@ def run_method(
     seed: int,
     truth0: np.ndarray,
     ens0: np.ndarray,
+    model: Lorenz96,
+    param: Param,
     one_step_state,
     v_one_step,
     ncycles: int,
     obs_count: int,
     obs_sigma: float,
+    point_obs_std: float,
     inflation: float,
     absolute_thresholds=None,
     fixed_threshold: float = 1.0,
@@ -883,6 +925,20 @@ def run_method(
         forecast_spread_over_rmse[t] = safe_ratio(forecast_spread[t], forecast_rmse[t])
         if (not np.isfinite(forecast_rmse[t])) or (not np.all(np.isfinite(ens))) or (not np.all(np.isfinite(truth))):
             break
+
+        if method == "etkf_sparse_equality":
+            y_obs = truth[fixed_indices] + rng.normal(scale=point_obs_std, size=len(fixed_indices))
+            ens = etkf_equality_update(ens, fixed_indices, y_obs, point_obs_std, inflation=inflation)
+            selected_indices[t, :len(fixed_indices)] = fixed_indices
+            analysis_mean = ens.mean(axis=0)
+            analysis_rmse[t] = rmse(analysis_mean, truth)
+            analysis_spread[t] = ensemble_spread(ens)
+            analysis_spread_over_rmse[t] = safe_ratio(analysis_spread[t], analysis_rmse[t])
+            analysis_increment_norm[t] = scaled_norm(analysis_mean - forecast_mean)
+            selection_time_ms[t] = 0.0
+            if (not np.isfinite(analysis_rmse[t])) or (not np.all(np.isfinite(ens))):
+                break
+            continue
 
         t_select0 = time.perf_counter()
         if method == "fixed_threshold":
@@ -960,11 +1016,11 @@ def run_method(
     )
 
 
-def make_initial_conditions(model: Lorenz96, param: Param, seed: int, nspinup: int, nmember: int, init_spread: float) -> Tuple[np.ndarray, np.ndarray]:
+def make_initial_conditions(model: Lorenz96, param: Param, seed: int, nspinup: int, nmember: int, init_spread: float, truth_sd: float=0.1) -> Tuple[np.ndarray, np.ndarray]:
     key = jax.random.PRNGKey(seed)
     state = model.default_state(param)
     key, sub = jax.random.split(key)
-    state = model.random_state(sub, param, state, noise_scale=0.1)
+    state = model.random_state(sub, param, state, noise_scale=truth_sd)
     state, _ = model.integrate(state, param, nspinup)
     truth0 = np.asarray(state.u)
     rng = np.random.default_rng(seed + 999)
@@ -974,6 +1030,7 @@ def make_initial_conditions(model: Lorenz96, param: Param, seed: int, nspinup: i
 
 def method_list_from_arg(arg: str) -> List[str]:
     default_methods = [
+        "etkf_sparse_equality",
         "fixed_threshold",
         "random_threshold",
         "median_threshold",
@@ -1010,6 +1067,8 @@ def main():
                         help="Extra absolute threshold candidates offered to active query methods, e.g., --absolute-thresholds 1.0 for the Lorenz--96 theta=1 baseline.")
     parser.add_argument("--fixed-threshold", type=float, default=1.0,
                         help="Absolute threshold used by the fixed_threshold baseline.")
+    parser.add_argument("--point-obs-std", type=float, default=None,
+                        help="Gaussian std for ETKF equality obs. Default = obs_sigma*pi/sqrt(3), matching logistic std.")
     parser.add_argument("--inflation", type=float, default=1.04)
     parser.add_argument("--init-spread", type=float, default=1.0)
     parser.add_argument("--forcing", type=float, default=8.0)
@@ -1020,6 +1079,8 @@ def main():
     parser.add_argument("--output-dir", type=str, default="results/active_query_ida")
     args = parser.parse_args()
 
+    if args.point_obs_std is None:
+        args.point_obs_std = args.obs_sigma * math.pi / math.sqrt(3.0)
 
     output_dir = REPO_ROOT / args.output_dir
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1055,11 +1116,14 @@ def main():
                 seed=seed,
                 truth0=truth0,
                 ens0=ens0,
+                model=model,
+                param=param,
                 one_step_state=one_step_state,
                 v_one_step=v_one_step,
                 ncycles=args.ncycles,
                 obs_count=args.obs_count,
                 obs_sigma=args.obs_sigma,
+                point_obs_std=args.point_obs_std,
                 inflation=args.inflation,
                 absolute_thresholds=args.absolute_thresholds,
                 fixed_threshold=args.fixed_threshold,
@@ -1388,6 +1452,7 @@ def main():
         "command_config": vars(args),
         "methods": methods,
         "notes": [
+            "ETKF equality observations use Gaussian noise with std point_obs_std.",
             "Binary IDA observations use logistic noise with scale obs_sigma.",
             "active_query_expected_gain is retained as the local Laplace trace-reduction proxy.",
             "active_query_expected_gain_full solves hypothetical yes/no IDA updates for each single candidate query and scores the outcome-wise expected Laplace trace reduction; it is much slower and is not included in the default/all method list. Use --methods active_query_expected_gain_full or --methods all_with_full to run it.",
